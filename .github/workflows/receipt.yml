@@ -57,38 +57,41 @@ jobs:
           start = datetime.now(timezone.utc)
           tick = time.monotonic_ns()
           try:
-              conn.connect()
-              conn.auto_open = 0
-              cert = conn.sock.getpeercert(binary_form=True)
-              tls = conn.sock.version()
-              require(cert and tls in ("TLSv1.2", "TLSv1.3"))
-              conn.request("GET", path, headers={"Accept-Encoding": "identity", "Accept": "application/json",
-                                                 "User-Agent": agent, "Connection": "close"})
-              with conn.getresponse() as response:
-                  h = response.headers
-                  code = response.status
-                  require(not h.defects and len(h.get_all("Date", [])) == 1)
-                  date = parsedate_to_datetime(h["Date"])
-                  require(format_datetime(date, usegmt=True) == h["Date"])
-                  require(code == 200 or 300 <= code <= 599)
-                  if code == 200:
-                      require("Content-Range" not in h)
-                      require(len(h.get_all("Content-Type", [])) == 1 and h.get_content_type() == "application/json")
-                      require(h.get_all("Content-Encoding", ["identity"]) == ["identity"])
-                      lengths = h.get_all("Content-Length", [])
-                      transfer = h.get_all("Transfer-Encoding", [])
-                      if lengths:
-                          require(len(lengths) == 1 and not transfer)
-                          require(re.fullmatch("[1-9][0-9]{0,5}", lengths[0]) and int(lengths[0]) <= limit)
-                      else:
-                          require(response.chunked and [v.lower() for v in transfer] == ["chunked"])
-                      body = response.read(limit + 1)
-                      require(0 < len(body) <= limit and (not lengths or len(body) == int(lengths[0])))
-                  elapsed = time.monotonic_ns() - tick
-                  end = datetime.now(timezone.utc)
-                  require(end >= start and elapsed > 0)
-          finally:
-              conn.close()
+              try:
+                  conn.connect()
+                  conn.auto_open = 0
+                  cert = conn.sock.getpeercert(binary_form=True)
+                  tls = conn.sock.version()
+                  require(cert and tls in ("TLSv1.2", "TLSv1.3"))
+                  conn.request("GET", path, headers={"Accept-Encoding": "identity", "Accept": "application/json",
+                                                     "User-Agent": agent, "Connection": "close"})
+                  with conn.getresponse() as response:
+                      h = response.headers
+                      code = response.status
+                      require(not h.defects and len(h.get_all("Date", [])) == 1)
+                      date = parsedate_to_datetime(h["Date"])
+                      require(format_datetime(date, usegmt=True) == h["Date"])
+                      require(code == 200 or 300 <= code <= 599)
+                      if code == 200:
+                          require("Content-Range" not in h)
+                          require(len(h.get_all("Content-Type", [])) == 1 and h.get_content_type() == "application/json")
+                          require(h.get_all("Content-Encoding", ["identity"]) == ["identity"])
+                          lengths = h.get_all("Content-Length", [])
+                          transfer = h.get_all("Transfer-Encoding", [])
+                          if lengths:
+                              require(len(lengths) == 1 and not transfer)
+                              require(re.fullmatch("[1-9][0-9]{0,5}", lengths[0]) and int(lengths[0]) <= limit)
+                          else:
+                              require(response.chunked and [v.lower() for v in transfer] == ["chunked"])
+                          body = response.read(limit + 1)
+                          require(0 < len(body) <= limit and (not lengths or len(body) == int(lengths[0])))
+                      elapsed = time.monotonic_ns() - tick
+                      end = datetime.now(timezone.utc)
+                      require(end >= start and elapsed > 0)
+              finally:
+                  conn.close()
+          except Exception:
+              raise ValueError("request failed") from None
 
           receipt = dict(schema="sec-receipt-v1", nonce=nonce, workflow=workflow,
                          repo_id=env["GITHUB_REPOSITORY_ID"], owner_id=env["GITHUB_REPOSITORY_OWNER_ID"],
@@ -135,7 +138,7 @@ jobs:
           raw = encode(receipt)
           with Path("receipt.json").open("xb") as file:
               file.write(raw)
-          print("OBSERVED " + raw.decode("ascii"))
+          print("RECEIPT " + raw.decode("ascii"))
       - name: Attest the receipt
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
