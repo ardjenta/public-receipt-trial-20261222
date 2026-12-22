@@ -1,0 +1,99 @@
+name: Public file receipt
+on:
+  workflow_dispatch:
+    inputs:
+      challenge:
+        description: Single-use public challenge (64 lowercase hex characters)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  observe:
+    if: github.repository_id == '1507740389' && github.actor_id == '337822507' && github.ref == 'refs/heads/main' && github.run_number == 1 && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Observe one public file
+        env:
+          CHALLENGE: ${{ inputs.challenge }}
+        shell: python3 -I -B {0}
+        run: |
+          import hashlib, http.client, json, os, re, ssl, time
+          from datetime import datetime, timezone
+          from email.utils import format_datetime, parsedate_to_datetime
+          from pathlib import Path
+
+          def require(condition):
+              if not condition:
+                  raise ValueError("trial condition failed")
+
+          env = os.environ
+          repo = "ardjenta/public-receipt-trial-20261222"
+          workflow = repo + "/.github/workflows/receipt.yml@refs/heads/main"
+          require(env["GITHUB_EVENT_NAME"] == "workflow_dispatch")
+          require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REPOSITORY_ID"] == "1507740389")
+          require(env["GITHUB_REPOSITORY_OWNER_ID"] == env["GITHUB_ACTOR_ID"] == "337822507")
+          require(env["GITHUB_WORKFLOW_REF"] == workflow and env["GITHUB_REF"] == "refs/heads/main")
+          require(env["GITHUB_RUN_NUMBER"] == env["GITHUB_RUN_ATTEMPT"] == "1")
+          require(env["RUNNER_ENVIRONMENT"] == "github-hosted")
+          require(re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"]))
+          require(re.fullmatch("[1-9][0-9]*", env["GITHUB_RUN_ID"]))
+          nonce = env["CHALLENGE"]
+          require(re.fullmatch("[0-9a-f]{64}", nonce))
+          require(hashlib.sha256(nonce.encode()).hexdigest() == "b0954e4bc91323a2351276d021de59dac769547123bb8be127685cd72d8053f3")
+
+          host = "raw.githubusercontent.com"
+          path = ("/Satwik-P28/Atlas/3703e1db577d80a1d294014a30841331ce432fd0"
+                  "/fixtures/sec_googl/submissions_CIK0001652044.json")
+          limit = 262144
+          conn = http.client.HTTPSConnection(host, timeout=12, context=ssl.create_default_context())
+          start = datetime.now(timezone.utc)
+          tick = time.monotonic_ns()
+          try:
+              conn.request("GET", path, headers={"Accept-Encoding": "identity", "User-Agent": "PublicFileTrial/1.0"})
+              with conn.getresponse() as response:
+                  h = response.headers
+                  require(response.status == 200 and not h.defects and "Content-Range" not in h)
+                  require(h.get_all("Content-Encoding", ["identity"]) == ["identity"])
+                  lengths = h.get_all("Content-Length", [])
+                  transfer = h.get_all("Transfer-Encoding", [])
+                  if lengths:
+                      require(len(lengths) == 1 and not transfer)
+                      require(re.fullmatch("[1-9][0-9]{0,5}", lengths[0]) and int(lengths[0]) <= limit)
+                  else:
+                      require(response.chunked and [v.lower() for v in transfer] == ["chunked"])
+                  require(len(h.get_all("Date", [])) == 1)
+                  date = parsedate_to_datetime(h["Date"])
+                  require(format_datetime(date, usegmt=True) == h["Date"])
+                  body = response.read(limit + 1)
+                  elapsed = time.monotonic_ns() - tick
+                  end = datetime.now(timezone.utc)
+                  require(0 < len(body) <= limit and (not lengths or len(body) == int(lengths[0])))
+                  require(end >= start and elapsed > 0)
+          finally:
+              conn.close()
+
+          digest = hashlib.sha256(body).hexdigest()
+          require(digest == "1c5158635d2e23826239e9680f15288dc42d4cd95ff3ed4a224a4c9875363659")
+          receipt = dict(schema="public-receipt-v1", nonce=nonce, workflow=workflow,
+                         repo_id=env["GITHUB_REPOSITORY_ID"], owner_id=env["GITHUB_REPOSITORY_OWNER_ID"],
+                         revision=env["GITHUB_SHA"], run=env["GITHUB_RUN_ID"], attempt=1,
+                         url="https://" + host + path, method="GET", status=response.status,
+                         bytes=len(body), sha256=digest, response_date=date.isoformat(),
+                         start_utc=start.isoformat(), end_utc=end.isoformat(), elapsed_ns=elapsed,
+                         sec_origin="UNVERIFIED", historical_use="BLOCKED")
+          raw = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii")
+          with Path("receipt.json").open("xb") as file:
+              file.write(raw)
+          print("OBSERVED " + raw.decode("ascii"))
+      - name: Attest the receipt
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: receipt.json
+          create-storage-record: false
