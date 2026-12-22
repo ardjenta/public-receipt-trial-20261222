@@ -11,7 +11,7 @@ permissions: {}
 
 jobs:
   observe:
-    if: github.repository_id == '1507740389' && github.actor_id == '337822507' && github.ref == 'refs/heads/main' && github.run_number == 1 && github.run_attempt == 1
+    if: github.repository_id == '1507740389' && github.actor_id == '337822507' && github.ref == 'refs/heads/main' && github.run_number == 2 && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:
@@ -19,7 +19,7 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Observe one public file
+      - name: Observe one SEC submissions file
         env:
           CHALLENGE: ${{ inputs.challenge }}
         shell: python3 -I -B {0}
@@ -40,55 +40,99 @@ jobs:
           require(env["GITHUB_REPOSITORY"] == repo and env["GITHUB_REPOSITORY_ID"] == "1507740389")
           require(env["GITHUB_REPOSITORY_OWNER_ID"] == env["GITHUB_ACTOR_ID"] == "337822507")
           require(env["GITHUB_WORKFLOW_REF"] == workflow and env["GITHUB_REF"] == "refs/heads/main")
-          require(env["GITHUB_RUN_NUMBER"] == env["GITHUB_RUN_ATTEMPT"] == "1")
+          require(env["GITHUB_RUN_NUMBER"] == "2" and env["GITHUB_RUN_ATTEMPT"] == "1")
           require(env["RUNNER_ENVIRONMENT"] == "github-hosted")
           require(re.fullmatch("[0-9a-f]{40}", env["GITHUB_SHA"]))
           require(re.fullmatch("[1-9][0-9]*", env["GITHUB_RUN_ID"]))
           nonce = env["CHALLENGE"]
           require(re.fullmatch("[0-9a-f]{64}", nonce))
-          require(hashlib.sha256(nonce.encode()).hexdigest() == "b0954e4bc91323a2351276d021de59dac769547123bb8be127685cd72d8053f3")
+          require(hashlib.sha256(nonce.encode()).hexdigest() == "4e5a4e58522cab68f5dc3aac61aa669ecbd7eccc7d73e08181a65f482ecde2c9")
 
-          host = "raw.githubusercontent.com"
-          path = ("/Satwik-P28/Atlas/3703e1db577d80a1d294014a30841331ce432fd0"
-                  "/fixtures/sec_googl/submissions_CIK0001652044.json")
+          host = "data.sec.gov"
+          path = "/submissions/CIK0001652044.json"
+          agent = "PublicReceiptTrial/2.0 (+https://github.com/" + repo + "/issues)"
           limit = 262144
-          conn = http.client.HTTPSConnection(host, timeout=12, context=ssl.create_default_context())
+          ctx = ssl.create_default_context()
+          conn = http.client.HTTPSConnection(host, timeout=12, context=ctx)
           start = datetime.now(timezone.utc)
           tick = time.monotonic_ns()
           try:
-              conn.request("GET", path, headers={"Accept-Encoding": "identity", "User-Agent": "PublicFileTrial/1.0"})
+              conn.connect()
+              conn.auto_open = 0
+              cert = conn.sock.getpeercert(binary_form=True)
+              tls = conn.sock.version()
+              require(cert and tls in ("TLSv1.2", "TLSv1.3"))
+              conn.request("GET", path, headers={"Accept-Encoding": "identity", "Accept": "application/json",
+                                                 "User-Agent": agent, "Connection": "close"})
               with conn.getresponse() as response:
                   h = response.headers
-                  require(response.status == 200 and not h.defects and "Content-Range" not in h)
-                  require(h.get_all("Content-Encoding", ["identity"]) == ["identity"])
-                  lengths = h.get_all("Content-Length", [])
-                  transfer = h.get_all("Transfer-Encoding", [])
-                  if lengths:
-                      require(len(lengths) == 1 and not transfer)
-                      require(re.fullmatch("[1-9][0-9]{0,5}", lengths[0]) and int(lengths[0]) <= limit)
-                  else:
-                      require(response.chunked and [v.lower() for v in transfer] == ["chunked"])
-                  require(len(h.get_all("Date", [])) == 1)
+                  code = response.status
+                  require(not h.defects and len(h.get_all("Date", [])) == 1)
                   date = parsedate_to_datetime(h["Date"])
                   require(format_datetime(date, usegmt=True) == h["Date"])
-                  body = response.read(limit + 1)
+                  require(code == 200 or 300 <= code <= 599)
+                  if code == 200:
+                      require("Content-Range" not in h)
+                      require(len(h.get_all("Content-Type", [])) == 1 and h.get_content_type() == "application/json")
+                      require(h.get_all("Content-Encoding", ["identity"]) == ["identity"])
+                      lengths = h.get_all("Content-Length", [])
+                      transfer = h.get_all("Transfer-Encoding", [])
+                      if lengths:
+                          require(len(lengths) == 1 and not transfer)
+                          require(re.fullmatch("[1-9][0-9]{0,5}", lengths[0]) and int(lengths[0]) <= limit)
+                      else:
+                          require(response.chunked and [v.lower() for v in transfer] == ["chunked"])
+                      body = response.read(limit + 1)
+                      require(0 < len(body) <= limit and (not lengths or len(body) == int(lengths[0])))
                   elapsed = time.monotonic_ns() - tick
                   end = datetime.now(timezone.utc)
-                  require(0 < len(body) <= limit and (not lengths or len(body) == int(lengths[0])))
                   require(end >= start and elapsed > 0)
           finally:
               conn.close()
 
-          digest = hashlib.sha256(body).hexdigest()
-          require(digest == "1c5158635d2e23826239e9680f15288dc42d4cd95ff3ed4a224a4c9875363659")
-          receipt = dict(schema="public-receipt-v1", nonce=nonce, workflow=workflow,
+          receipt = dict(schema="sec-receipt-v1", nonce=nonce, workflow=workflow,
                          repo_id=env["GITHUB_REPOSITORY_ID"], owner_id=env["GITHUB_REPOSITORY_OWNER_ID"],
                          revision=env["GITHUB_SHA"], run=env["GITHUB_RUN_ID"], attempt=1,
-                         url="https://" + host + path, method="GET", status=response.status,
-                         bytes=len(body), sha256=digest, response_date=date.isoformat(),
-                         start_utc=start.isoformat(), end_utc=end.isoformat(), elapsed_ns=elapsed,
-                         sec_origin="UNVERIFIED", historical_use="BLOCKED")
-          raw = json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode("ascii")
+                         url="https://" + host + path, method="GET", status=code,
+                         tls_cert_sha256=hashlib.sha256(cert).hexdigest(), tls=tls,
+                         response_date=date.isoformat(), start_utc=start.isoformat(), end_utc=end.isoformat(),
+                         elapsed_ns=elapsed, server_signature="NOT_PROVIDED", historical_use="BLOCKED",
+                         result="REFUSED")
+          def encode(value):
+              return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+          def unique(pairs):
+              obj = dict(pairs)
+              require(len(obj) == len(pairs))
+              return obj
+
+          if code == 200:
+              try:
+                  data = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=lambda _: require(False))
+                  require(data["cik"] == "0001652044" and data["name"] == "Alphabet Inc.")
+                  require(type(data["tickers"]) is list and "GOOGL" in data["tickers"])
+                  cols = data["filings"]["recent"]
+                  require(type(cols) is dict and 1 <= len(cols) <= 64)
+                  ids = cols["accessionNumber"]
+                  require(0 < len(ids) <= 1000 and len(set(ids)) == len(ids))
+                  require(all(type(v) is list and len(v) == len(ids) for v in cols.values()))
+                  require(all(re.fullmatch("[0-9]{10}-[0-9]{2}-[0-9]{6}", x) for x in ids))
+                  require({"form", "filingDate", "reportDate", "acceptanceDateTime"} <= cols.keys())
+                  selected = []
+                  for i, day in enumerate(cols["filingDate"]):
+                      require(datetime.strptime(day, "%Y-%m-%d").date().isoformat() == day)
+                      if "2024-01-01" <= day < "2026-01-01":
+                          row = {k: v[i] for k, v in cols.items()}
+                          require(all(x is None or type(x) in (str, int) for x in row.values()))
+                          selected.append(row)
+                  selected.sort(key=lambda row: row["accessionNumber"])
+                  require(selected)
+                  receipt.update(result="OBSERVED", bytes=len(body), sha256=hashlib.sha256(body).hexdigest(),
+                                 rows=len(ids), columns=len(cols), rows_2024_2025=len(selected),
+                                 rows_sha256=hashlib.sha256(encode(selected)).hexdigest())
+              except Exception:
+                  raise ValueError("invalid submissions response") from None
+          raw = encode(receipt)
           with Path("receipt.json").open("xb") as file:
               file.write(raw)
           print("OBSERVED " + raw.decode("ascii"))
